@@ -1,5 +1,4 @@
-import numpy as np
-from osgeo import gdal
+from osgeo import gdal, osr
 
 from hyp3_gamma import water_mask
 
@@ -7,41 +6,6 @@ from hyp3_gamma import water_mask
 gdal.UseExceptions()
 
 TILE_PATH = '/vsicurl/https://asf-dem-west.s3.amazonaws.com/WATER_MASK/TILES/'
-
-
-def test_get_corners(tmp_path, test_data_dir):
-    filepath_1 = str(test_data_dir / 'water_mask_input.tif')
-    corners_1 = np.round(np.asarray(water_mask.get_corners(filepath_1, tmp_path=tmp_path)), 13)
-    filepath_2 = str(test_data_dir / 'test_geotiff.tif')
-    corners_2 = np.round(np.asarray(water_mask.get_corners(filepath_2, tmp_path=tmp_path)), 13)
-    assert (
-        corners_1.all()
-        == np.round(
-            np.asarray(
-                [
-                    [-95.79788474283704, 15.873371301597947],
-                    [-95.79788474283704, 15.86602285408288],
-                    [-95.79053629532197, 15.873371301597947],
-                    [-95.79053629532197, 15.86602285408288],
-                ]
-            ),
-            13,
-        ).all()
-    )
-    assert (
-        corners_2.all()
-        == np.round(
-            np.asarray(
-                [
-                    [-117.64205396140792, 33.902434573500166],
-                    [-117.64205396140792, 33.89166840507894],
-                    [-117.62889531111531, 33.902434573500166],
-                    [-117.62889531111531, 33.89166840507894],
-                ]
-            ),
-            13,
-        ).all()
-    )
 
 
 def test_coord_to_tile():
@@ -57,7 +21,7 @@ def test_coord_to_tile():
     assert water_mask.coord_to_tile(case_5[0]) == case_5[1]
 
 
-def test_get_tiles(tmp_path, test_data_dir):
+def test_get_tiles(test_data_dir):
     case_1 = (
         str(test_data_dir / 'water_mask_input.tif'),
         ['/vsicurl/https://asf-dem-west.s3.amazonaws.com/WATER_MASK/LAND_TILES/n15w100.tif'],
@@ -66,8 +30,34 @@ def test_get_tiles(tmp_path, test_data_dir):
         str(test_data_dir / 'test_geotiff.tif'),
         ['/vsicurl/https://asf-dem-west.s3.amazonaws.com/WATER_MASK/LAND_TILES/n30w120.tif'],
     )
-    assert water_mask.get_tiles(case_1[0], tmp_path=tmp_path) == case_1[1]
-    assert water_mask.get_tiles(case_2[0], tmp_path=tmp_path) == case_2[1]
+    assert water_mask.get_tiles(case_1[0]) == case_1[1]
+    assert water_mask.get_tiles(case_2[0]) == case_2[1]
+
+
+def _create_utm_image(path, epsg, bounds):
+    """Create a blank 1 km GeoTIFF covering bounds, given as (left, bottom, right, top) in meters."""
+    left, bottom, right, top = bounds
+    ds = gdal.GetDriverByName('GTiff').Create(path, (right - left) // 1000, (top - bottom) // 1000, 1)
+    ds.SetGeoTransform((left, 1000, 0, top, 0, -1000))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(epsg)
+    ds.SetProjection(srs.ExportToWkt())
+
+
+def test_get_tiles_wider_than_one_tile(tmp_path):
+    # Extent of S1A path 131 frame 363 over northern Alaska, about 7.5 degrees wide
+    image = str(tmp_path / 'wide.tif')
+    _create_utm_image(image, 32606, (318000, 7488000, 611000, 7730000))
+    tiles = {tile.split('/')[-1] for tile in water_mask.get_tiles(image)}
+    assert tiles == {'n65w155.tif', 'n65w150.tif', 'n65w145.tif'}
+
+
+def test_get_tiles_antimeridian(tmp_path):
+    # Crosses 180 degrees, and must not select every tile around the globe
+    image = str(tmp_path / 'antimeridian.tif')
+    _create_utm_image(image, 32601, (200000, 7250000, 480000, 7400000))
+    tiles = {tile.split('/')[-1] for tile in water_mask.get_tiles(image)}
+    assert tiles == {'n65e175.tif', 'n65w180.tif'}
 
 
 def test_create_water_mask(tmp_path, test_data_dir):
