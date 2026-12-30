@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [PEP 440](https://www.python.org/dev/peps/pep-0440/)
 and uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [9.1.1]
+
+### Fixed
+- Water masks for scenes spanning more than two 5-degree water mask tiles at high latitudes now include every tile
+  the scene touches. Previously only the tiles at the scene corners were used, and land in the skipped tiles was masked as water.
+
 ## [9.1.0]
 
 ### Changed
