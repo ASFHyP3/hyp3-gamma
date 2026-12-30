@@ -1,11 +1,12 @@
 """Create and apply a water body mask"""
 
 import subprocess
+from itertools import product
 from pathlib import Path
 
 import numpy as np
 from osgeo import gdal
-from pyproj import CRS
+from pyproj import CRS, Transformer
 
 
 gdal.UseExceptions()
@@ -36,32 +37,6 @@ def get_extent(filename, tmp_path: Path | None, epsg='EPSG:4326'):
     return [x_min, y_min, x_max, y_max]
 
 
-def get_corners(filename, tmp_path: Path | None):
-    """Get all four corners of the given image: [upper_left, bottom_left, upper_right, bottom_right].
-
-    Args:
-        filename: The path to the input image.
-        tmp_path: An optional path to a temporary directory for temp files.
-    """
-    tmp_file = 'tmp.tif' if not tmp_path else str(tmp_path / Path('tmp.tif'))
-    ds = gdal.Warp(
-        tmp_file,
-        filename,
-        dstSRS='EPSG:4326',
-        creationOptions=['COMPRESS=LZW', 'TILED=YES', 'NUM_THREADS=all_cpus'],
-    )
-    geotransform = ds.GetGeoTransform()
-    x_min = geotransform[0]
-    x_max = x_min + geotransform[1] * ds.RasterXSize
-    y_max = geotransform[3]
-    y_min = y_max + geotransform[5] * ds.RasterYSize
-    upper_left = [x_min, y_max]
-    bottom_left = [x_min, y_min]
-    upper_right = [x_max, y_max]
-    bottom_right = [x_max, y_min]
-    return [upper_left, bottom_left, upper_right, bottom_right]
-
-
 def coord_to_tile(coord: tuple[float, float]) -> str:
     """Get the filename of the tile which encloses the inputted coordinate.
 
@@ -81,20 +56,26 @@ def coord_to_tile(coord: tuple[float, float]) -> str:
     return lat_part + lon_part + '.tif'
 
 
-def get_tiles(filename: str, tmp_path: Path | None) -> list:
+def get_tiles(filename: str) -> list:
     """Get the AWS vsicurl path's to the tiles necessary to cover the inputted file.
 
     Args:
         filename: The path to the input file.
-        tmp_path: An optional path to a temporary directory for temp files.
     """
-    tiles = []
-    corners = get_corners(filename, tmp_path=tmp_path)
-    for corner in corners:
-        tile = TILE_PATH + coord_to_tile(corner)
-        if tile not in tiles:
-            tiles.append(tile)
-    return tiles
+    info = gdal.Info(filename, format='json')
+    corners = info['cornerCoordinates']
+    transformer = Transformer.from_crs(info['coordinateSystem']['wkt'], 'EPSG:4326', always_xy=True)
+    west, south, east, north = transformer.transform_bounds(*corners['lowerLeft'], *corners['upperRight'])
+    # Bounds that cross the antimeridian have west > east
+    if west > east:
+        east += 360
+
+    # Southwest corners of every 5 degree tile the bounds overlap, rounding down to start on a tile edge
+    lats = np.arange(np.floor(south / 5) * 5, north, 5)
+    lons = np.arange(np.floor(west / 5) * 5, east, 5)
+    # Wrap longitudes past the antimeridian back to [-180, 180)
+    lons = (lons + 180) % 360 - 180
+    return [TILE_PATH + coord_to_tile((lon, lat)) for lat, lon in product(lats, lons)]
 
 
 def create_water_mask(
@@ -125,7 +106,7 @@ def create_water_mask(
     proj = CRS.from_wkt(ds.GetProjection())
     epsg = f'EPSG:{proj.to_epsg()}'
 
-    tiles = get_tiles(input_image, tmp_path=tmp_path)
+    tiles = get_tiles(input_image)
 
     if len(tiles) < 1:
         raise ValueError(f'No water mask tiles found for {tiles}.')
